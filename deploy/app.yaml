@@ -1,0 +1,117 @@
+# bylaw-creator: bylaw generator demo.
+# Source: https://github.com/hyphacoop/bylaw-creator/tree/main
+# Site:   https://bylaw-creator.stg.earthball.xyz
+# DNS:    bylaw-creator.stg.earthball.xyz A 140.235.159.9, AAAA 2602:2a0:0:5::10 (staging Traefik).
+#
+# Secret: not in git, so make it by hand before the first deploy and again after
+# rebuilding the cluster. Values are in the password manager. The pod won't start
+# without it. Argo CD doesn't manage it, so it leaves it alone.
+#   kubectl --kubeconfig k0s/kubeconfig-hypha-stg -n demos create secret generic bylaw-creator \
+#     --from-literal=APP_PASSWORD='...' \
+#     --from-literal=SESSION_SECRET="$(openssl rand -hex 32)" \
+#     --from-literal=OLLAMA_USERNAME='...' \
+#     --from-literal=OLLAMA_PASSWORD='...'
+# To change a value, add `--dry-run=client -o yaml | kubectl apply -f -` to the same
+# command, then restart the pod (see the ConfigMap below).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bylaw-creator
+  namespace: demos
+data:
+  # Settings from the app's README. Restart the pod after changing them:
+  #   kubectl -n demos rollout restart deployment/bylaw-creator
+  PORT: "4000"
+  COOKIE_SECURE: "true"
+  OLLAMA_URL: "https://roo.ai.hypha.coop"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bylaw-creator
+  namespace: demos
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bylaw-creator
+  template:
+    metadata:
+      labels:
+        app: bylaw-creator
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000   # the app user from the Dockerfile
+      containers:
+        - name: app
+          # Built by GitHub Actions in bylaw-creator. Set the tag to the commit to deploy.
+          image: ghcr.io/hyphacoop/bylaw-creator:a4e98c5f851a59c0e3e3f961401aa136075ad70f
+          envFrom:
+            - configMapRef:
+                name: bylaw-creator
+            - secretRef:
+                name: bylaw-creator   # made by hand, see the top of this file
+          ports:
+            - containerPort: 4000
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 4000
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 4000
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bylaw-creator
+  namespace: demos
+spec:
+  selector:
+    app: bylaw-creator
+  ports:
+    - port: 80
+      targetPort: 4000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bylaw-creator
+  namespace: demos
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    # ECDSA P-384 certificate key (cert-manager default is RSA 2048)
+    cert-manager.io/private-key-algorithm: ECDSA
+    cert-manager.io/private-key-size: "384"
+spec:
+  tls:
+    - hosts:
+        - bylaw-creator.stg.earthball.xyz
+      secretName: bylaw-creator-tls
+  rules:
+    - host: bylaw-creator.stg.earthball.xyz
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bylaw-creator
+                port:
+                  number: 80
