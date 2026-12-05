@@ -44,6 +44,8 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000   # the app user from the Dockerfile
+        seccompProfile:    # required by the namespace's "restricted" Pod Security level
+          type: RuntimeDefault
       containers:
         - name: app
           # Built by GitHub Actions in bylaw-creator. Set the tag to the commit to deploy.
